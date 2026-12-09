@@ -182,7 +182,8 @@ module DWM
     Resize
   end
 
-  record Drag, client : Client, button : UInt32, mode : DragMode, pointer_x : Int32, pointer_y : Int32, start : Geometry
+  record Drag, client : Client, button : UInt32, mode : DragMode, pointer_x : Int32, pointer_y : Int32, start : Geometry,
+    screen : Geometry? = nil
 
   # ICCCM size hints describe the window interior, excluding its X11 border.
   struct SizeHints
@@ -945,10 +946,11 @@ module DWM
       LibX11.remove_from_save_set(@display, client.window)
     end
 
-    # Hides a mapped client while keeping it available for later views and WM shutdown.
-    def hide(client)
+    # Keep hidden clients in the save set, including already-unmapped iconic windows at startup.
+    def hide(client, *, mapped = true)
       # The server remaps hidden clients if the manager exits or disconnects.
       LibX11.add_to_save_set(@display, client.window)
+      return unless mapped
       client.pending_unmaps << LibX11.next_request(@display)
       LibX11.unmap_window(@display, client.window)
     end
@@ -1024,12 +1026,12 @@ module DWM
       arrange
     end
 
-    # Moves or resizes from the geometry at button press, detaching a tile past the snap distance.
+    # Reports whether the gesture applied. A tiled client detaches only past the snap distance.
     def drag(drag, pointer_x, pointer_y)
       client = drag.client
       dx, dy = pointer_x - drag.pointer_x, pointer_y - drag.pointer_y
       tiled = !floating?(client)
-      return if tiled && Math.max(dx.abs, dy.abs) <= Config::SNAP_DISTANCE
+      return false if tiled && Math.max(dx.abs, dy.abs) <= Config::SNAP_DISTANCE
       start = drag.start
       x, y = start.x, start.y
       width, height = start.width, start.height
@@ -1037,7 +1039,7 @@ module DWM
         x = snap(x + dx, @bounds.x, @bounds.x + @bounds.width - width - 2 * client.border)
         y = snap(y + dy, @bounds.y + @bar.height, @bounds.y + @bounds.height - height - 2 * client.border)
       else
-        return if client.fixed?
+        return false if client.fixed?
         width, height = Math.max(1, width + dx), Math.max(1, height + dy)
       end
       client.drag_position = if parent = client.parent
@@ -1049,9 +1051,9 @@ module DWM
       if tiled
         client.floating = true
         arrange
-      else
-        place_floating(client)
       end
+      place_floating(client, drag.screen || work_area) if drag.screen || !tiled
+      true
     end
 
     private def snap(value, first, last)
@@ -1118,9 +1120,13 @@ module DWM
       windows << client.window
     end
 
-    private def place_floating(client) : Nil
+    private def work_area
+      @bounds.copy_with(y: @bounds.y + @bar.height, height: @bounds.height - @bar.height)
+    end
+
+    private def place_floating(client, area = work_area) : Nil
       return place(client, @bounds.x, @bounds.y, @bounds.width, @bounds.height) if client.fullscreen?
-      width, height = client.floating_size(@bounds.width, @bounds.height - @bar.height)
+      width, height = client.floating_size(area.width, area.height)
       parent = client.parent
       if position = client.drag_position
         # A full-height or full-width tile can still be moved. Keep a strip reachable.
@@ -1131,8 +1137,8 @@ module DWM
         end
         strip = Math.max(1, Config::SNAP_DISTANCE)
         reach_x, reach_y = Math.min(strip, width), Math.min(strip, height)
-        x = x.clamp(@bounds.x + reach_x - width, @bounds.x + @bounds.width - reach_x)
-        y = y.clamp(@bounds.y + @bar.height + reach_y - height, @bounds.y + @bounds.height - reach_y)
+        x = x.clamp(area.x + reach_x - width, area.x + area.width - reach_x)
+        y = y.clamp(area.y + reach_y - height, area.y + area.height - reach_y)
       else
         x, y = client.requested_geometry.x, client.requested_geometry.y
         if parent
@@ -1140,13 +1146,13 @@ module DWM
           x = owner.x + (owner.width + 2 * parent.border - width) // 2
           y = owner.y + (owner.height + 2 * parent.border - height) // 2
         end
-        x = x.clamp(@bounds.x, @bounds.x + @bounds.width - width)
-        y = y.clamp(@bounds.y + @bar.height, @bounds.y + @bounds.height - height)
+        x = x.clamp(area.x, area.x + area.width - width)
+        y = y.clamp(area.y, area.y + area.height - height)
       end
-      place(client, x, y, width, height)
+      place(client, x, y, width, height, area: area)
     end
 
-    private def place(client, x, y, width, height, *, tiled = false)
+    private def place(client, x, y, width, height, *, tiled = false, area = work_area)
       inner_width = Math.max(1, width - 2 * client.border)
       inner_height = Math.max(1, height - 2 * client.border)
       if tiled && Config::RESIZE_HINTS && (hints = client.size_hints)
@@ -1154,7 +1160,7 @@ module DWM
       end
       client.geometry = Geometry.new(x, y, inner_width, inner_height)
       LibX11.move_resize_window(@display, client.window, x, y, inner_width.to_u32, inner_height.to_u32)
-      client.dialogs.each { |dialog| place_floating(dialog) }
+      client.dialogs.each { |dialog| place_floating(dialog, area) }
     end
   end
 
@@ -1245,7 +1251,7 @@ module DWM
       update_status
     end
 
-    # Adopts visible windows, then dispatches X events on the owning fiber.
+    # Adopts viewable and iconic windows, then dispatches X events on the owning fiber.
     def run
       scan
       # Watch a duplicate so shutdown can interrupt the wait without closing
@@ -1416,23 +1422,39 @@ module DWM
 
     private def scan
       return unless windows = X11.children(@display, @root)
-      windows.each do |window|
+      adopted = windows.compact_map do |window|
         next unless attrs = attributes(window)
-        track(window, attrs, defer_parent: true) if attrs.map_state == LibX11::IS_VIEWABLE
+        mapped = attrs.map_state == LibX11::IS_VIEWABLE
+        next unless mapped || iconic?(window)
+        if client = track(window, attrs, defer_parent: true)
+          {client, mapped}
+        end
       end
       publish_client_list
       # Stacking order can put a dialog before its owner during startup.
       clients.reverse_each { |client| attach_parent(client) }
       clients.each { |client| apply_rules(client) unless client.parent }
-      clients.each do |client|
+      adopted.each do |client, mapped|
         owner = client.owner
         assign_monitor(client, owner.monitor)
         client.tags = owner.tags
-        client.monitor.hide(client) unless client.visible?
+        if client.visible?
+          LibX11.map_window(@display, client.window) unless mapped
+        else
+          client.monitor.hide(client, mapped: mapped)
+        end
       end
       @monitors.each do |monitor|
         monitor.arrange
         monitor.focus
+      end
+    end
+
+    private def iconic?(window)
+      status = LibX11.get_window_property(@display, window, @icccm_state, 0, 1, 0, @icccm_state,
+        out type, out format, out count, out _, out data)
+      X11.with_xfree(data) do
+        status.zero? && type == @icccm_state && format == 32 && count == 1 && data.as(LibC::Long*).value == LibX11::ICONIC_STATE
       end
     end
 
@@ -1754,7 +1776,10 @@ module DWM
         focus_monitor(client.monitor, client, event.time)
         if action.is_a?(DragMode)
           return if client.fullscreen?
-          @drag = Drag.new(client, event.button, action, event.x_root, event.y_root, client.geometry)
+          if @monitors.size > 1 && !client.parent && (root = attributes(@root))
+            screen = Geometry.new(0, 0, root.width, root.height)
+          end
+          @drag = Drag.new(client, event.button, action, event.x_root, event.y_root, client.geometry, screen)
         else
           handle_action(action, event.time)
         end
@@ -1765,13 +1790,19 @@ module DWM
       return unless (drag = @drag) && drag.button == event.button
       @drag = nil
       client = drag.client
-      return unless drag.mode.move? && !client.parent && client.drag_position
-      return if {event.x_root, event.y_root} == {drag.pointer_x, drag.pointer_y}
-      return unless destination = monitor_at(event.x_root, event.y_root)
-      return if destination == client.monitor
+      return unless drag.screen && client.visible?
+      return if {event.x_root, event.y_root} == {drag.pointer_x, drag.pointer_y} && client.geometry == drag.start
+      source = client.monitor
+      return unless source.drag(drag, event.x_root, event.y_root)
+      g = client.geometry
+      outer = g.copy_with(width: g.width + 2 * client.border, height: g.height + 2 * client.border)
+      # On an exact tie (including a gap between monitors), keep the current owner.
+      destination = @monitors.max_by { |m| {m.bounds.overlap(outer), m == source ? 1 : 0} }
+      return source.arrange if destination == source
       client.floating = true unless client.auto_floating?
       send_family(client, destination, event.time, translate: false)
-      destination.drag(drag, event.x_root, event.y_root)
+      # On transfer, snap a move to the destination's edges and bar.
+      destination.drag(drag.copy_with(screen: nil), event.x_root, event.y_root) if drag.mode.move?
       focus_monitor(destination, client, event.time)
     end
 

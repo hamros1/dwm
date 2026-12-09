@@ -332,6 +332,7 @@ lib LibX11
   INPUT_OUTPUT     = 1
   INPUT_ONLY       = 2
   IS_VIEWABLE      = 2
+  ICONIC_STATE     = 3
   REVERT_TO_PARENT = 2
   CURRENT_TIME     = 0
 

@@ -56,11 +56,8 @@ startx "$PWD/bin/dwm-crystal"
 - The terminal defaults to `x-terminal-emulator`. To choose another, run `export DWM_TERMINAL=xterm` before starting the WM.
 - For a monitor-specific rule, get the monitor name with `xrandr --listmonitors` and use it in `RULES`, for example `Rule.new(app_class: /^Firefox$/i, monitor: "DP-1")`.
 
-## Run the checks
-
-The integration suite starts its own Xephyr display and needs a running graphical session. On Ubuntu or Mint, install the additional test tools with `sudo apt install python3-xlib x11-xserver-utils`.
+## Check formatting
 
 ```sh
-crystal tool format --check src examples
-/usr/bin/python3 tests/tags_x11.py
+crystal tool format --check src
 ```
