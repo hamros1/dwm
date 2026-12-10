@@ -966,12 +966,9 @@ module DWM
         member.tags = tags
         hide(member) unless member.visible_on?(@view)
       end
-      if client.visible_on?(@view)
-        update_bar
-      else
-        arrange
-        focus(time: time)
-      end
+      return update_bar if client.visible?
+      arrange
+      focus(time: time)
     end
 
     # Maps a previously hidden client and removes its save-set entry.
@@ -1007,13 +1004,10 @@ module DWM
     def focus_direction(direction, time)
       return unless @layout.tile? && (selected = @selected) && !floating?(selected)
       candidates = tiled_clients.compact_map do |client|
-        if rank = direction.rank(selected.geometry, client.geometry)
-          {rank, client}
-        end
+        direction.rank(selected.geometry, client.geometry).try { |rank| {rank, client} }
       end
-      if nearest = candidates.min_by?(&.[0])
-        focus(nearest[1], time: time)
-      end
+      return unless nearest = candidates.min_by?(&.first)
+      focus(nearest.last, time: time)
     end
 
     # Swaps visible tiles in layout order without changing focus or moving hidden clients.
@@ -1135,15 +1129,11 @@ module DWM
     end
 
     private def tile_clients(clients)
-      return if clients.empty?
-      if @master_count.zero? || @master_count >= clients.size
-        tile_column(clients, 0, @bounds.width)
-      else
-        width = Math.max(1, @bounds.width * @master_percent // 100)
-        x = Math.min(width, @bounds.width - 1)
-        tile_column(clients.first(@master_count), 0, width)
-        tile_column(clients.skip(@master_count), x, @bounds.width - x)
-      end
+      return tile_column(clients, 0, @bounds.width) unless 0 < @master_count < clients.size
+      width = Math.max(1, @bounds.width * @master_percent // 100)
+      x = Math.min(width, @bounds.width - 1)
+      tile_column(clients.first(@master_count), 0, width)
+      tile_column(clients.skip(@master_count), x, @bounds.width - x)
     end
 
     private def tile_column(clients, x, width)
@@ -1455,11 +1445,10 @@ module DWM
     private def relocate(client, destination, tags, translate = true)
       source = client.monitor
       visible = client.visible_on?(source.view)
-      if source != destination
-        source.detach(client)
-        client.translate(destination.bounds.x - source.bounds.x, destination.bounds.y - source.bounds.y) if translate
-        destination.attach(client)
+      if translate && source != destination
+        client.translate(destination.bounds.x - source.bounds.x, destination.bounds.y - source.bounds.y)
       end
+      assign_monitor(client, destination)
       client.tags = tags
       if visible != client.visible_on?(destination.view)
         visible ? destination.hide(client) : destination.show(client)
@@ -1697,16 +1686,14 @@ module DWM
 
     private def state_request(message)
       return unless message.format == 32
+      return unless client = client_for(message.header.window)
       if message.message_type == @protocols.active_window
-        if (client = client_for(message.header.window)) && client != @monitor.selected
-          @protocols.set_urgent(client, true)
-        end
+        @protocols.set_urgent(client, true) unless client == @monitor.selected
         return
       end
       return unless message.message_type == @wm_state
       data = message.data
       return unless data[1] == @fullscreen || data[2] == @fullscreen
-      return unless client = client_for(message.header.window)
       enabled = case data[0]
                 when 0 then false
                 when 1 then true
