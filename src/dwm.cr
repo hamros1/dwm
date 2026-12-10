@@ -9,7 +9,7 @@ module DWM
 
     # Strings are literal arguments. ActiveMonitor expands to dmenu's screen index.
     LAUNCHER = ["dmenu_run", "-m", SpawnArgument::ActiveMonitor]
-    TERMINAL = ENV["DWM_TERMINAL"]?.try { |path| [path] } || ["x-terminal-emulator"]
+    TERMINAL = [ENV["DWM_TERMINAL"]? || "alacritty"]
 
     INITIAL_LAYOUT   = Layout::Tile
     ALTERNATE_LAYOUT = Layout::Floating
@@ -79,6 +79,12 @@ module DWM
       {"period", MOD | SHIFT, ChangeMonitor.new(1, send_window: true)},
       {"j", MOD, Keyboard::Action::FocusNext},
       {"k", MOD, Keyboard::Action::FocusPrevious},
+      {"Left", MOD, FocusDirection::Left},
+      {"Right", MOD, FocusDirection::Right},
+      {"Up", MOD, FocusDirection::Up},
+      {"Down", MOD, FocusDirection::Down},
+      {"j", MOD | SHIFT, MoveStack.new(1)},
+      {"k", MOD | SHIFT, MoveStack.new(-1)},
       {"Return", MOD, Keyboard::Action::Promote},
       {"Return", MOD | SHIFT, Spawn.new(TERMINAL)},
       {"p", MOD, Spawn.new(LAUNCHER)},
@@ -86,6 +92,7 @@ module DWM
       {"c", MOD | SHIFT, Keyboard::Action::CloseWindow},
       {"q", MOD | SHIFT, Keyboard::Action::Quit},
       {"Tab", MOD, Keyboard::Action::PreviousView},
+      {"Tab", MOD | SHIFT, Keyboard::Action::SendToPreviousView},
       {"i", MOD, AdjustMasterCount.new(1)},
       {"d", MOD, AdjustMasterCount.new(-1)},
       {"h", MOD, AdjustMasterWidth.new(-5)},
@@ -162,6 +169,32 @@ module DWM
   record AdjustMasterCount, delta : Int32
   record AdjustMasterWidth, percent : Int32
   record ChangeMonitor, step : Int32, send_window : Bool = false
+  record MoveStack, step : Int32
+
+  enum FocusDirection
+    Left
+    Right
+    Up
+    Down
+
+    # Prefer tiles sharing a row or column, then the nearest edge and center line.
+    def rank(origin, candidate)
+      origin, candidate = candidate, origin if left? || up?
+      if left? || right?
+        gap = candidate.x - (origin.x + origin.width)
+        start, span = origin.y, origin.height
+        other_start, other_span = candidate.y, candidate.height
+      else
+        gap = candidate.y - (origin.y + origin.height)
+        start, span = origin.x, origin.width
+        other_start, other_span = candidate.x, candidate.width
+      end
+      return if gap < 0
+      aligned = start < other_start + other_span && other_start < start + span
+      center_distance = (2 * (start - other_start) + span - other_span).abs
+      {aligned ? 0 : 1, gap, center_distance}
+    end
+  end
 
   record Geometry, x : Int32, y : Int32, width : Int32, height : Int32 do
     # Returns the shared area in root coordinates.
@@ -385,6 +418,7 @@ module DWM
       CloseWindow
       Quit
       PreviousView
+      SendToPreviousView
       PreviousLayout
       ToggleBar
       ToggleFloating
@@ -392,7 +426,7 @@ module DWM
 
     alias ViewTag = DWM::ViewTag
     alias MoveToTag = DWM::MoveToTag
-    alias Command = ChangeMonitor | Action | ViewTag | MoveToTag | Layout | AdjustMasterCount | AdjustMasterWidth | Spawn
+    alias Command = ChangeMonitor | Action | ViewTag | MoveToTag | Layout | AdjustMasterCount | AdjustMasterWidth | Spawn | FocusDirection | MoveStack
 
     @actions = {} of Tuple(UInt32, UInt32) => Command
     @buttons = {} of Tuple(UInt32, UInt32) => (Command | DragMode)
@@ -921,8 +955,8 @@ module DWM
       focus(time: time) unless @selected.try(&.visible_on?(@view))
     end
 
-    # Moves the selected window and its dialogs together.
-    def move_to_tag(mask, *, toggle = false, time = LibX11::CURRENT_TIME)
+    # Moves the selected family to the given tags, or to the previous view.
+    def move_to_tag(mask = @previous_view, *, toggle = false, time = LibX11::CURRENT_TIME)
       return unless client = @selected
       tags = (toggle ? client.tags ^ mask : mask) & Config::ALL_TAGS
       return if tags.zero? || tags == client.tags
@@ -965,10 +999,35 @@ module DWM
       focus(clients[target], time: time)
     end
 
+    private def tiled_clients
+      visible_clients.reject { |client| floating?(client) }
+    end
+
+    # Directional focus stops at the edge of this monitor's tiled layout.
+    def focus_direction(direction, time)
+      return unless @layout.tile? && (selected = @selected) && !floating?(selected)
+      candidates = tiled_clients.compact_map do |client|
+        if rank = direction.rank(selected.geometry, client.geometry)
+          {rank, client}
+        end
+      end
+      if nearest = candidates.min_by?(&.[0])
+        focus(nearest[1], time: time)
+      end
+    end
+
+    # Swaps visible tiles in layout order without changing focus or moving hidden clients.
+    def move_stack(step)
+      clients = tiled_clients
+      return unless clients.size > 1 && (index = clients.index(@selected))
+      neighbor = clients[(index + step) % clients.size]
+      @clients.swap(@clients.index!(clients[index]), @clients.index!(neighbor))
+      arrange
+    end
+
     # Promotes the selected tiled client or the first stack client.
     def promote(time)
-      return if @layout.floating?
-      clients = visible_clients.reject { |client| floating?(client) }
+      clients = tiled_clients
       return if clients.size < 2
       return unless selected = @selected
       return if floating?(selected)
@@ -1821,6 +1880,8 @@ module DWM
       case action
       in Keyboard::Action  then handle_key_action(action, time)
       in ChangeMonitor     then change_monitor(action, time)
+      in FocusDirection    then @monitor.focus_direction(action, time)
+      in MoveStack         then @monitor.move_stack(action.step)
       in Layout            then @monitor.set_layout(action)
       in AdjustMasterCount then @monitor.adjust_master_count(action.delta)
       in AdjustMasterWidth then @monitor.adjust_master_width(action.percent)
@@ -1832,15 +1893,16 @@ module DWM
 
     private def handle_key_action(action, time)
       case action
-      in .focus_next?      then @monitor.cycle_focus(1, time)
-      in .focus_previous?  then @monitor.cycle_focus(-1, time)
-      in .promote?         then @monitor.promote(time)
-      in .close_window?    then @protocols.request_close(@monitor.selected, time)
-      in .quit?            then @stop.close
-      in .previous_view?   then @monitor.view_tag(time: time)
-      in .previous_layout? then @monitor.set_layout
-      in .toggle_bar?      then @monitor.toggle_bar
-      in .toggle_floating? then @monitor.toggle_floating
+      in .focus_next?            then @monitor.cycle_focus(1, time)
+      in .focus_previous?        then @monitor.cycle_focus(-1, time)
+      in .promote?               then @monitor.promote(time)
+      in .close_window?          then @protocols.request_close(@monitor.selected, time)
+      in .quit?                  then @stop.close
+      in .previous_view?         then @monitor.view_tag(time: time)
+      in .send_to_previous_view? then @monitor.move_to_tag(time: time)
+      in .previous_layout?       then @monitor.set_layout
+      in .toggle_bar?            then @monitor.toggle_bar
+      in .toggle_floating?       then @monitor.toggle_floating
       end
     end
 

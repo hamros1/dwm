@@ -4,11 +4,11 @@ A tiling window manager for X11 with tags, tiled and floating layouts, monocle m
 
 ## 1. Install and build
 
-You need Crystal, a C toolchain for linking, and the X11, Xrandr, and Xinerama libraries. On Ubuntu or Linux Mint, this also installs Xephyr for a nested session, dmenu for the launcher, and xterm for a terminal:
+You need Crystal, a C toolchain for linking, and the X11, Xrandr, and Xinerama libraries. The Ubuntu and Linux Mint setup also installs Xephyr for a nested session, dmenu for the launcher, and Alacritty as the default terminal.
 
 ```sh
 sudo apt install crystal build-essential libx11-6 libxrandr2 libxinerama1 xfonts-base \
-  xinit xauth xserver-xephyr suckless-tools xterm
+  xinit xauth xserver-xephyr suckless-tools alacritty
 ```
 
 From the project directory:
@@ -44,7 +44,10 @@ startx "$PWD/bin/dwm-crystal"
 |---|---|
 | Super+Shift+Enter / Super+p | Open a terminal / launch a program with dmenu |
 | Super+j / Super+k | Focus the next / previous window |
+| Super+Arrow | Focus a tile in that direction on the current monitor |
+| Super+Shift+j / Super+Shift+k | Swap the focused tile with the next / previous tile, wrapping at the ends |
 | Super+1–9 / Super+Shift+1–9 | View a tag / send the selected window to it |
+| Super+Tab / Super+Shift+Tab | Switch to the previous tag view / send the selected window and its dialogs there while staying here |
 | Super+t / Super+f / Super+m | Select tiled / floating / monocle layout |
 | Super+h / Super+l | Shrink / grow the master column |
 | Super+left drag / Super+right drag | Move / resize a window |
@@ -53,7 +56,7 @@ startx "$PWD/bin/dwm-crystal"
 ## Configure
 
 - Edit `DWM::Config` at the top of [src/dwm.cr](src/dwm.cr) for shortcuts, rules, borders, and bar settings. Rebuild and restart the WM after editing.
-- The terminal defaults to `x-terminal-emulator`. To choose another, run `export DWM_TERMINAL=xterm` before starting the WM.
+- The terminal defaults to Alacritty. To use another installed terminal, set `DWM_TERMINAL` before starting the WM (for example, `export DWM_TERMINAL=xterm`).
 - For a monitor-specific rule, get the monitor name with `xrandr --listmonitors` and use it in `RULES`, for example `Rule.new(app_class: /^Firefox$/i, monitor: "DP-1")`.
 
 ## Check formatting
