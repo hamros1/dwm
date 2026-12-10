@@ -4,11 +4,11 @@ A tiling window manager for X11 with tags, tiled and floating layouts, monocle m
 
 ## 1. Install and build
 
-You need Crystal, a C toolchain for linking, and the X11, Xrandr, and Xinerama libraries. The Ubuntu and Linux Mint setup also installs Xephyr for a nested session, dmenu for the launcher, and Alacritty as the default terminal.
+On Ubuntu or Linux Mint, install the build tools, X11 libraries, dmenu launcher, Alacritty terminal, and utilities for the audio keys and logout prompt.
 
 ```sh
 sudo apt install crystal build-essential libx11-6 libxrandr2 libxinerama1 xfonts-base \
-  xinit xauth xserver-xephyr suckless-tools alacritty
+  suckless-tools alacritty pulseaudio-utils x11-utils
 ```
 
 From the project directory:
@@ -18,21 +18,26 @@ mkdir -p bin
 crystal build --release src/dwm.cr -o bin/dwm-crystal
 ```
 
-## 2. Try it in a window
+## 2. Add DWM to the LightDM login screen
 
-From a terminal in your graphical session, start a nested X server. Choose an unused display number if `:1` is taken.
+From the project directory, install the binary and create the X11 session entry.
 
 ```sh
-startx "$PWD/bin/dwm-crystal" -- /usr/bin/Xephyr :1 -screen 1024x768 -nolisten tcp
+sudo install -Dm755 bin/dwm-crystal /usr/local/bin/dwm-crystal
+sudo tee /usr/share/xsessions/dwm-crystal.desktop >/dev/null <<'EOF'
+[Desktop Entry]
+Name=DWM (Crystal)
+Exec=/usr/local/bin/dwm-crystal
+TryExec=/usr/local/bin/dwm-crystal
+Type=Application
+EOF
 ```
 
-- Click inside Xephyr. If your desktop intercepts shortcuts, press **Ctrl+Shift** to grab the keyboard and mouse. Press it again to release them.
-- Press **Super+Shift+Enter** twice to open two terminals and see them tile.
-- Press **Super+Shift+q** to end the nested session.
+Log out, choose **DWM (Crystal)** in the login screen’s session menu, and sign in. Press **Super+Enter** to open Alacritty. To return to i3, press **Super+Shift+e**, confirm logout, and select **i3** at login.
 
-## 3. Use it as your X11 session
+## Start from a text console (optional)
 
-With Xorg installed, log in on a text console, change to the project directory, and run:
+With Xorg and `xinit` installed, log in on a text console and run this from the project directory.
 
 ```sh
 startx "$PWD/bin/dwm-crystal"
@@ -42,20 +47,26 @@ startx "$PWD/bin/dwm-crystal"
 
 | Shortcut | Action |
 |---|---|
-| Super+Shift+Enter / Super+p | Open a terminal / launch a program with dmenu |
-| Super+j / Super+k | Focus the next / previous window |
-| Super+Arrow | Focus a tile in that direction on the current monitor |
-| Super+Shift+j / Super+Shift+k | Swap the focused tile with the next / previous tile, wrapping at the ends |
-| Super+1–9 / Super+Shift+1–9 | View a tag / send the selected window to it |
-| Super+Tab / Super+Shift+Tab | Switch to the previous tag view / send the selected window and its dialogs there while staying here |
-| Super+t / Super+f / Super+m | Select tiled / floating / monocle layout |
-| Super+h / Super+l | Shrink / grow the master column |
+| Super+Enter / Super+d | Open Alacritty / launch a program with dmenu |
+| Super+h/j/k/l or Super+Arrow | Focus the tile to the left, below, above, or right |
+| Add Shift to a directional shortcut | Swap the focused tile with its neighbor in that direction |
+| Super+Ctrl+j/k / Super+Ctrl+Shift+j/k | Cycle focus / swap tiles in list order, wrapping at the ends |
+| Super+1–9 or Super+0 | View tag 1–9 or 10. Add Shift to send the selected window there |
+| Super+minus / Super+Shift+minus | View all tags / put the selected window on all tags |
+| Super+Tab / Super+Shift+Tab | Switch to the previous tag view / send the selected window there |
+| Super+f / Super+Shift+Space | Toggle fullscreen / toggle floating for the selected window |
+| Super+Space | Switch focus between floating and tiled windows |
+| Super+t / Super+Ctrl+f / Super+m | Select tiled / floating / monocle layout |
+| Super+Shift+Enter | Promote a tile to the master area |
+| Super+i / Super+Ctrl+d | Increase / decrease the number of master tiles |
+| Super+Ctrl+h/l | Shrink / grow the master column by 10 percentage points |
 | Super+left drag / Super+right drag | Move / resize a window |
-| Super+Shift+c / Super+Shift+q | Close the selected application window / quit the WM |
+| Volume up/down, speaker mute, mic mute | Adjust volume by 10% or toggle the default output/input mute |
+| Super+Shift+q / Super+Shift+e | Close the focused window / open the logout confirmation |
 
 ## Configure
 
-- Edit `DWM::Config` at the top of [src/dwm.cr](src/dwm.cr) for shortcuts, rules, borders, and bar settings. Rebuild and restart the WM after editing.
+- Edit `DWM::Config` at the top of [src/dwm.cr](src/dwm.cr) for shortcuts, rules, borders, and bar settings. After rebuilding, LightDM users should repeat the `sudo install` command above and log back in.
 - The terminal defaults to Alacritty. To use another installed terminal, set `DWM_TERMINAL` before starting the WM (for example, `export DWM_TERMINAL=xterm`).
 - For a monitor-specific rule, get the monitor name with `xrandr --listmonitors` and use it in `RULES`, for example `Rule.new(app_class: /^Firefox$/i, monitor: "DP-1")`.
 

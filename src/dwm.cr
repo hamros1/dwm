@@ -8,8 +8,10 @@ module DWM
     CTRL  = LibX11::CONTROL_MASK
 
     # Strings are literal arguments. ActiveMonitor expands to dmenu's screen index.
-    LAUNCHER = ["dmenu_run", "-m", SpawnArgument::ActiveMonitor]
+    LAUNCHER = ["dmenu_run"]
     TERMINAL = [ENV["DWM_TERMINAL"]? || "alacritty"]
+
+    LOGOUT = ["sh", "-c", "xmessage -center -buttons 'Cancel:1,Log out:0' -default Cancel 'End the DWM session?' && kill -TERM #{Process.pid}"]
 
     INITIAL_LAYOUT   = Layout::Tile
     ALTERNATE_LAYOUT = Layout::Floating
@@ -20,22 +22,22 @@ module DWM
     LOCK_FULLSCREEN  = true # Keep keyboard focus on the selected fullscreen client when cycling.
 
     SHOW_BAR       = true
-    BAR_FONT       = "-misc-fixed-medium-r-normal--13-*-*-*-*-*-*-*,fixed"
-    BAR_HEIGHT     = 24
+    BAR_FONT       = "-misc-fixed-medium-r-normal--*-160-*-*-*-*-iso10646-1,fixed"
+    BAR_HEIGHT     = 34
     BAR_PADDING    =  5
     TAG_CELL_WIDTH = 28
     BAR_BACKGROUND = "black"
     BAR_FOREGROUND = "white"
 
-    BORDER_WIDTH    = 1 # Pixels on each edge. Zero hides the border.
-    BORDER_NORMAL   = "#444444"
-    BORDER_SELECTED = "#005577"
+    BORDER_WIDTH    = 2 # Pixels on each edge. Zero hides the border.
+    BORDER_NORMAL   = "#222222"
+    BORDER_SELECTED = "#285577"
     {% unless 0 <= BORDER_WIDTH && BORDER_WIDTH <= 65535 %}
       {% raise "BORDER_WIDTH must fit an unsigned 16-bit X11 width" %}
     {% end %}
 
     # One X11 keysym per numbered tag, in order (up to 16 tags).
-    TAG_KEYS = %w(1 2 3 4 5 6 7 8 9)
+    TAG_KEYS = %w(1 2 3 4 5 6 7 8 9 0)
     {% unless 1 <= TAG_KEYS.size && TAG_KEYS.size <= 16 %}
       {% raise "TAG_KEYS must contain between 1 and 16 key names" %}
     {% end %}
@@ -65,11 +67,10 @@ module DWM
 
     # Tag numbers start at 1. Matching rules combine tags. The last explicit floating setting wins.
     # An optional monitor name (e.g. monitor: "DP-1") comes from xrandr --listmonitors.
-    RULES = [
-      Rule.new(app_class: /^firefox$/i, tags: [2]),
-      Rule.new(instance: /^scratchpad$/, floating: true),
-      Rule.new(title: /^Picture-in-Picture$/, floating: true),
-    ] of Rule
+    RULES = [] of Rule
+
+    DIRECTION_KEYS = {FocusDirection::Left => %w(h Left), FocusDirection::Down => %w(j Down),
+                      FocusDirection::Up => %w(k Up), FocusDirection::Right => %w(l Right)}
 
     # Each row binds an X11 key name and modifier mask to a typed action.
     KEYS = [
@@ -77,33 +78,35 @@ module DWM
       {"period", MOD, ChangeMonitor.new(1)},
       {"comma", MOD | SHIFT, ChangeMonitor.new(-1, send_window: true)},
       {"period", MOD | SHIFT, ChangeMonitor.new(1, send_window: true)},
-      {"j", MOD, Keyboard::Action::FocusNext},
-      {"k", MOD, Keyboard::Action::FocusPrevious},
-      {"Left", MOD, FocusDirection::Left},
-      {"Right", MOD, FocusDirection::Right},
-      {"Up", MOD, FocusDirection::Up},
-      {"Down", MOD, FocusDirection::Down},
-      {"j", MOD | SHIFT, MoveStack.new(1)},
-      {"k", MOD | SHIFT, MoveStack.new(-1)},
-      {"Return", MOD, Keyboard::Action::Promote},
-      {"Return", MOD | SHIFT, Spawn.new(TERMINAL)},
-      {"p", MOD, Spawn.new(LAUNCHER)},
+      {"j", MOD | CTRL, Keyboard::Action::FocusNext},
+      {"k", MOD | CTRL, Keyboard::Action::FocusPrevious},
+      {"j", MOD | CTRL | SHIFT, MoveStack.new(1)},
+      {"k", MOD | CTRL | SHIFT, MoveStack.new(-1)},
+      {"Return", MOD | SHIFT, Keyboard::Action::Promote},
+      {"Return", MOD, Spawn.new(TERMINAL)},
+      {"d", MOD, Spawn.new(LAUNCHER)},
       {"b", MOD, Keyboard::Action::ToggleBar},
-      {"c", MOD | SHIFT, Keyboard::Action::CloseWindow},
-      {"q", MOD | SHIFT, Keyboard::Action::Quit},
+      {"q", MOD | SHIFT, Keyboard::Action::CloseWindow},
+      {"e", MOD | SHIFT, Spawn.new(LOGOUT)},
+      {"XF86AudioRaiseVolume", 0_u32, Spawn.new(%w(pactl set-sink-volume @DEFAULT_SINK@ +10%))},
+      {"XF86AudioLowerVolume", 0_u32, Spawn.new(%w(pactl set-sink-volume @DEFAULT_SINK@ -10%))},
+      {"XF86AudioMute", 0_u32, Spawn.new(%w(pactl set-sink-mute @DEFAULT_SINK@ toggle))},
+      {"XF86AudioMicMute", 0_u32, Spawn.new(%w(pactl set-source-mute @DEFAULT_SOURCE@ toggle))},
       {"Tab", MOD, Keyboard::Action::PreviousView},
       {"Tab", MOD | SHIFT, Keyboard::Action::SendToPreviousView},
       {"i", MOD, AdjustMasterCount.new(1)},
-      {"d", MOD, AdjustMasterCount.new(-1)},
-      {"h", MOD, AdjustMasterWidth.new(-5)},
-      {"l", MOD, AdjustMasterWidth.new(5)},
+      {"d", MOD | CTRL, AdjustMasterCount.new(-1)},
+      {"h", MOD | CTRL, AdjustMasterWidth.new(-10)},
+      {"l", MOD | CTRL, AdjustMasterWidth.new(10)},
       {"t", MOD, Layout::Tile},
       {"m", MOD, Layout::Monocle},
-      {"f", MOD, Layout::Floating},
-      {"space", MOD, Keyboard::Action::PreviousLayout},
+      {"f", MOD, Keyboard::Action::ToggleFullscreen},
+      {"f", MOD | CTRL, Layout::Floating},
+      {"space", MOD, Keyboard::Action::ToggleFocusMode},
+      {"space", MOD | CTRL, Keyboard::Action::PreviousLayout},
       {"space", MOD | SHIFT, Keyboard::Action::ToggleFloating},
-      {"0", MOD, ViewTag.new(ALL_TAGS)},
-      {"0", MOD | SHIFT, MoveToTag.new(ALL_TAGS)},
+      {"minus", MOD, ViewTag.new(ALL_TAGS)},
+      {"minus", MOD | SHIFT, MoveToTag.new(ALL_TAGS)},
     ] of Tuple(String, UInt32, Keyboard::Command)
 
     # Emits tag shortcuts first so an explicit KEYS entry can override a tag chord.
@@ -114,6 +117,12 @@ module DWM
         yield name, MOD | SHIFT, MoveToTag.new(tag)
         yield name, MOD | CTRL, ViewTag.new(tag, toggle: true)
         yield name, MOD | CTRL | SHIFT, MoveToTag.new(tag, toggle: true)
+      end
+      DIRECTION_KEYS.each do |direction, names|
+        names.each do |name|
+          yield name, MOD, direction
+          yield name, MOD | SHIFT, SwapTile.new(direction)
+        end
       end
       KEYS.each { |name, modifiers, action| yield name, modifiers, action }
     end
@@ -170,6 +179,7 @@ module DWM
   record AdjustMasterWidth, percent : Int32
   record ChangeMonitor, step : Int32, send_window : Bool = false
   record MoveStack, step : Int32
+  record SwapTile, direction : FocusDirection
 
   enum FocusDirection
     Left
@@ -422,11 +432,13 @@ module DWM
       PreviousLayout
       ToggleBar
       ToggleFloating
+      ToggleFullscreen
+      ToggleFocusMode
     end
 
     alias ViewTag = DWM::ViewTag
     alias MoveToTag = DWM::MoveToTag
-    alias Command = ChangeMonitor | Action | ViewTag | MoveToTag | Layout | AdjustMasterCount | AdjustMasterWidth | Spawn | FocusDirection | MoveStack
+    alias Command = ChangeMonitor | Action | ViewTag | MoveToTag | Layout | AdjustMasterCount | AdjustMasterWidth | Spawn | FocusDirection | MoveStack | SwapTile
 
     @actions = {} of Tuple(UInt32, UInt32) => Command
     @buttons = {} of Tuple(UInt32, UInt32) => (Command | DragMode)
@@ -996,18 +1008,32 @@ module DWM
       focus(clients[target], time: time)
     end
 
+    # Switches to the most recently focused visible client in the other layer.
+    def toggle_focus_mode(time)
+      return unless selected = @selected
+      return if Config::LOCK_FULLSCREEN && selected.fullscreen?
+      if other = @focus_history.find { |c| c.visible? && floating?(c) != floating?(selected) }
+        focus(other, time: time)
+      end
+    end
+
     private def tiled_clients
       visible_clients.reject { |client| floating?(client) }
     end
 
-    # Directional focus stops at the edge of this monitor's tiled layout.
-    def focus_direction(direction, time)
+    # Selects or swaps the neighboring tile on this monitor, stopping at its edge.
+    def focus_direction(direction, time, *, swap = false)
       return unless @layout.tile? && (selected = @selected) && !floating?(selected)
       candidates = tiled_clients.compact_map do |client|
         direction.rank(selected.geometry, client.geometry).try { |rank| {rank, client} }
       end
       return unless nearest = candidates.min_by?(&.first)
-      focus(nearest.last, time: time)
+      if swap
+        @clients.swap(@clients.index!(selected), @clients.index!(nearest.last))
+        arrange
+      else
+        focus(nearest.last, time: time)
+      end
     end
 
     # Swaps visible tiles in layout order without changing focus or moving hidden clients.
@@ -1700,6 +1726,10 @@ module DWM
                 when 2 then !client.fullscreen?
                 else        return
                 end
+      update_fullscreen(client, enabled)
+    end
+
+    private def update_fullscreen(client, enabled)
       return if client.fullscreen? == enabled
       atoms = atom_list(client.window, @wm_state)
       atoms.delete(@fullscreen)
@@ -1868,6 +1898,7 @@ module DWM
       in Keyboard::Action  then handle_key_action(action, time)
       in ChangeMonitor     then change_monitor(action, time)
       in FocusDirection    then @monitor.focus_direction(action, time)
+      in SwapTile          then @monitor.focus_direction(action.direction, time, swap: true)
       in MoveStack         then @monitor.move_stack(action.step)
       in Layout            then @monitor.set_layout(action)
       in AdjustMasterCount then @monitor.adjust_master_count(action.delta)
@@ -1890,6 +1921,10 @@ module DWM
       in .previous_layout?       then @monitor.set_layout
       in .toggle_bar?            then @monitor.toggle_bar
       in .toggle_floating?       then @monitor.toggle_floating
+      in .toggle_focus_mode?     then @monitor.toggle_focus_mode(time)
+      in .toggle_fullscreen?
+        return unless client = @monitor.selected
+        update_fullscreen(client, !client.fullscreen?)
       end
     end
 
