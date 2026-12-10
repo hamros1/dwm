@@ -11,8 +11,7 @@
 
 lib LibX11
   type Display = Void
-  type GraphicsContext = Void
-  type FontSet = Void
+  type Visual = Void
   alias Window = LibC::ULong
   alias Atom = LibC::ULong
 
@@ -230,22 +229,6 @@ lib LibX11
     cursor : LibC::ULong
   end
 
-  struct CharMetrics
-    lbearing, rbearing : LibC::Short
-    width : LibC::Short
-    ascent, descent : LibC::Short
-    attributes : LibC::UShort
-  end
-
-  struct Rectangle
-    x, y : LibC::Short
-    width, height : LibC::UShort
-  end
-
-  struct FontSetExtents
-    ink, logical : Rectangle
-  end
-
   struct WindowChanges
     x, y : LibC::Int
     width, height : LibC::Int
@@ -344,31 +327,14 @@ lib LibX11
 
   fun default_screen = XDefaultScreen(display : Display*) : LibC::Int
   fun default_colormap = XDefaultColormap(display : Display*, screen : LibC::Int) : LibC::ULong
+  fun default_visual = XDefaultVisual(display : Display*, screen : LibC::Int) : Visual*
   fun alloc_named_color = XAllocNamedColor(display : Display*, colormap : LibC::ULong, name : UInt8*, screen_color : Color*, exact_color : Color*) : LibC::Int
-  fun free_colors = XFreeColors(display : Display*, colormap : LibC::ULong, pixels : LibC::ULong*, count : LibC::Int, planes : LibC::ULong) : LibC::Int
-  fun black_pixel = XBlackPixel(display : Display*, screen : LibC::Int) : LibC::ULong
-  fun white_pixel = XWhitePixel(display : Display*, screen : LibC::Int) : LibC::ULong
   fun create_window = XCreateWindow(display : Display*, parent : Window, x : LibC::Int, y : LibC::Int,
                                     width : LibC::UInt, height : LibC::UInt, border_width : LibC::UInt,
                                     depth : LibC::Int, window_class : LibC::UInt, visual : Void*,
                                     mask : LibC::ULong, attributes : SetWindowAttributes*) : Window
   fun store_name = XStoreName(display : Display*, window : Window, name : UInt8*) : LibC::Int
   fun destroy_window = XDestroyWindow(display : Display*, window : Window) : LibC::Int
-  fun create_gc = XCreateGC(display : Display*, drawable : Window, mask : LibC::ULong, values : Void*) : GraphicsContext*
-  fun free_gc = XFreeGC(display : Display*, gc : GraphicsContext*) : LibC::Int
-  fun create_font_set = XCreateFontSet(display : Display*, names : UInt8*, missing : UInt8***, count : LibC::Int*, default_string : UInt8**) : FontSet*
-  fun free_font_set = XFreeFontSet(display : Display*, font : FontSet*)
-  fun extents_of_font_set = XExtentsOfFontSet(font : FontSet*) : FontSetExtents*
-  fun utf8_text_escapement = Xutf8TextEscapement(font : FontSet*, text : UInt8*, size : LibC::Int) : LibC::Int
-  fun utf8_draw_string = Xutf8DrawString(display : Display*, drawable : Window, font : FontSet*, gc : GraphicsContext*, x : LibC::Int, y : LibC::Int, text : UInt8*, size : LibC::Int)
-  fun gc_context = XGContextFromGC(gc : GraphicsContext*) : LibC::ULong
-  fun query_text_extents = XQueryTextExtents(display : Display*, font : LibC::ULong, text : UInt8*, count : LibC::Int,
-                                             direction : LibC::Int*, ascent : LibC::Int*, descent : LibC::Int*, metrics : CharMetrics*) : LibC::Int
-  fun set_foreground = XSetForeground(display : Display*, gc : GraphicsContext*, pixel : LibC::ULong) : LibC::Int
-  fun fill_rectangle = XFillRectangle(display : Display*, drawable : Window, gc : GraphicsContext*, x : LibC::Int, y : LibC::Int,
-                                      width : LibC::UInt, height : LibC::UInt) : LibC::Int
-  fun draw_string = XDrawString(display : Display*, drawable : Window, gc : GraphicsContext*, x : LibC::Int, y : LibC::Int,
-                                text : UInt8*, length : LibC::Int) : LibC::Int
   fun set_error_handler = XSetErrorHandler(handler : ErrorHandler) : ErrorHandler
   fun select_input = XSelectInput(display : Display*, window : Window, mask : LibC::Long) : LibC::Int
   fun sync = XSync(display : Display*, discard : LibC::Int) : LibC::Int
@@ -450,6 +416,16 @@ lib LibC
   {% end %}
   fun setlocale(category : Int, locale : Char*) : Char*
   fun dup(fd : Int) : Int
+
+  {% if flag?(:linux) && flag?(:bits64) %}
+    struct StatVfs
+      block_size, fragment_size, blocks, free_blocks, available_blocks : ULong
+      files, free_files, available_files, fs_id, flags, name_max : ULong
+      reserved : Int[6]
+    end
+
+    fun statvfs(path : UInt8*, stats : StatVfs*) : Int
+  {% end %}
 end
 
 {% if flag?(:linux) %}
@@ -504,4 +480,43 @@ lib LibXinerama
   end
 
   fun query_screens = XineramaQueryScreens(display : LibX11::Display*, count : LibC::Int*) : ScreenInfo*
+end
+
+{% if flag?(:linux) %}
+  @[Link(ldflags: "-l:libXft.so.2")]
+  lib LibXft
+  end
+{% else %}
+  @[Link("Xft")]
+  lib LibXft
+  end
+{% end %}
+
+lib LibXft
+  type Draw = Void
+
+  struct Font
+    ascent, descent, height, max_advance_width : LibC::Int
+    charset, pattern : Void*
+  end
+
+  struct Color
+    pixel : LibC::ULong
+    red, green, blue, alpha : LibC::UShort
+  end
+
+  struct GlyphInfo
+    width, height : LibC::UShort
+    x, y, x_off, y_off : LibC::Short
+  end
+
+  fun font_open_name = XftFontOpenName(display : LibX11::Display*, screen : LibC::Int, name : UInt8*) : Font*
+  fun font_close = XftFontClose(display : LibX11::Display*, font : Font*)
+  fun color_alloc_name = XftColorAllocName(display : LibX11::Display*, visual : LibX11::Visual*, colormap : LibC::ULong, name : UInt8*, color : Color*) : LibC::Int
+  fun color_free = XftColorFree(display : LibX11::Display*, visual : LibX11::Visual*, colormap : LibC::ULong, color : Color*)
+  fun draw_create = XftDrawCreate(display : LibX11::Display*, drawable : LibX11::Window, visual : LibX11::Visual*, colormap : LibC::ULong) : Draw*
+  fun draw_destroy = XftDrawDestroy(draw : Draw*)
+  fun draw_rect = XftDrawRect(draw : Draw*, color : Color*, x : LibC::Int, y : LibC::Int, width : LibC::UInt, height : LibC::UInt)
+  fun text_extents = XftTextExtentsUtf8(display : LibX11::Display*, font : Font*, text : UInt8*, size : LibC::Int, extents : GlyphInfo*)
+  fun draw_string = XftDrawStringUtf8(draw : Draw*, color : Color*, font : Font*, x : LibC::Int, y : LibC::Int, text : UInt8*, size : LibC::Int)
 end

@@ -1,13 +1,13 @@
 # dwm for Crystal
 
-A tiling window manager for X11 with tags, tiled and floating layouts, monocle mode, and multi-monitor support. The WM and its configuration live in [src/dwm.cr](src/dwm.cr). The native bindings live in [src/x11.cr](src/x11.cr).
+A tiling window manager for X11 with tags, side-by-side columns, master-and-stack tiling, floating and monocle layouts, and multi-monitor support. The WM and its configuration live in [src/dwm.cr](src/dwm.cr). The native bindings live in [src/x11.cr](src/x11.cr).
 
 ## 1. Install and build
 
 On Ubuntu or Linux Mint, install the build tools, X11 libraries, dmenu launcher, Alacritty terminal, and utilities for the audio keys and logout prompt.
 
 ```sh
-sudo apt install crystal build-essential libx11-6 libxrandr2 libxinerama1 xfonts-base \
+sudo apt install crystal build-essential libx11-6 libxrandr2 libxinerama1 libxft2 fonts-dejavu-mono \
   suckless-tools alacritty pulseaudio-utils x11-utils
 ```
 
@@ -47,7 +47,7 @@ startx "$PWD/bin/dwm-crystal"
 
 | Shortcut | Action |
 |---|---|
-| Super+Enter / Super+d | Open Alacritty / launch a program with dmenu |
+| Super+Enter / Super+d | Open Alacritty / open dmenu at the bottom of the screen |
 | Super+h/j/k/l or Super+Arrow | Focus the tile to the left, below, above, or right |
 | Add Shift to a directional shortcut | Swap the focused tile with its neighbor in that direction |
 | Super+Ctrl+j/k / Super+Ctrl+Shift+j/k | Cycle focus / swap tiles in list order, wrapping at the ends |
@@ -56,7 +56,8 @@ startx "$PWD/bin/dwm-crystal"
 | Super+Tab / Super+Shift+Tab | Switch to the previous tag view / send the selected window there |
 | Super+f / Super+Shift+Space | Toggle fullscreen / toggle floating for the selected window |
 | Super+Space | Switch focus between floating and tiled windows |
-| Super+t / Super+Ctrl+f / Super+m | Select tiled / floating / monocle layout |
+| Super+e | Select side-by-side columns (the default). New tiles open on the right |
+| Super+t / Super+Ctrl+f / Super+m | Select master-and-stack / floating / monocle layout |
 | Super+Shift+Enter | Promote a tile to the master area |
 | Super+i / Super+Ctrl+d | Increase / decrease the number of master tiles |
 | Super+Ctrl+h/l | Shrink / grow the master column by 10 percentage points |
@@ -67,6 +68,8 @@ startx "$PWD/bin/dwm-crystal"
 ## Configure
 
 - Edit `DWM::Config` at the top of [src/dwm.cr](src/dwm.cr) for shortcuts, rules, borders, and bar settings. After rebuilding, LightDM users should repeat the `sudo install` command above and log back in.
+- Set `BAR_FONT` to an Xft font pattern. The default `monospace:size=16` uses the same family and point size as i3’s `pango:monospace 16`.
+- The built-in status line shows used and total RAM, free disk space on `/`, one-minute load, and the local clock. Set `STATUS_FILESYSTEM` to another mount point or set `SHOW_SYSTEM_STATUS` to `false` to disable it. The X11 root window name, set with `xsetroot -name`, can override the status line.
 - The terminal defaults to Alacritty. To use another installed terminal, set `DWM_TERMINAL` before starting the WM (for example, `export DWM_TERMINAL=xterm`).
 - For a monitor-specific rule, get the monitor name with `xrandr --listmonitors` and use it in `RULES`, for example `Rule.new(app_class: /^Firefox$/i, monitor: "DP-1")`.
 

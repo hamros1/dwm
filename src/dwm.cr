@@ -8,12 +8,12 @@ module DWM
     CTRL  = LibX11::CONTROL_MASK
 
     # Strings are literal arguments. ActiveMonitor expands to dmenu's screen index.
-    LAUNCHER = ["dmenu_run"]
+    LAUNCHER = ["dmenu_run", "-b"]
     TERMINAL = [ENV["DWM_TERMINAL"]? || "alacritty"]
 
     LOGOUT = ["sh", "-c", "xmessage -center -buttons 'Cancel:1,Log out:0' -default Cancel 'End the DWM session?' && kill -TERM #{Process.pid}"]
 
-    INITIAL_LAYOUT   = Layout::Tile
+    INITIAL_LAYOUT   = Layout::Columns
     ALTERNATE_LAYOUT = Layout::Floating
     MASTER_COUNT     =  1
     MASTER_PERCENT   = 55
@@ -22,12 +22,18 @@ module DWM
     LOCK_FULLSCREEN  = true # Keep keyboard focus on the selected fullscreen client when cycling.
 
     SHOW_BAR       = true
-    BAR_FONT       = "-misc-fixed-medium-r-normal--*-160-*-*-*-*-iso10646-1,fixed"
+    BAR_FONT       = "monospace:size=16" # Fontconfig family and point size.
     BAR_HEIGHT     = 34
     BAR_PADDING    =  5
     TAG_CELL_WIDTH = 28
     BAR_BACKGROUND = "black"
     BAR_FOREGROUND = "white"
+
+    SHOW_SYSTEM_STATUS = true
+    STATUS_INTERVAL    = 5 # Seconds between updates.
+    STATUS_FILESYSTEM  = "/"
+    CLOCK_FORMAT       = "%Y-%m-%d %H:%M:%S"
+    {% raise "STATUS_INTERVAL must be positive" unless STATUS_INTERVAL > 0 %}
 
     BORDER_WIDTH    = 2 # Pixels on each edge. Zero hides the border.
     BORDER_NORMAL   = "#222222"
@@ -98,6 +104,7 @@ module DWM
       {"d", MOD | CTRL, AdjustMasterCount.new(-1)},
       {"h", MOD | CTRL, AdjustMasterWidth.new(-10)},
       {"l", MOD | CTRL, AdjustMasterWidth.new(10)},
+      {"e", MOD, Layout::Columns},
       {"t", MOD, Layout::Tile},
       {"m", MOD, Layout::Monocle},
       {"f", MOD, Keyboard::Action::ToggleFullscreen},
@@ -170,6 +177,7 @@ module DWM
   end
 
   enum Layout
+    Columns
     Tile
     Monocle
     Floating
@@ -546,14 +554,46 @@ module DWM
     color.pixel
   end
 
+  module SystemStatus
+    # Formats the available counters and local time as one bar update.
+    def self.text
+      [memory, disk, load, Time.local.to_s(Config::CLOCK_FORMAT)].compact.join(" | ")
+    end
+
+    private def self.memory
+      values = File.read("/proc/meminfo").scan(/^(MemTotal|MemAvailable):[ \t]+(\d+) kB$/m)
+        .to_h { |entry| {entry[1], entry[2].to_u64 * 1024} }
+      if (total = values["MemTotal"]?) && (available = values["MemAvailable"]?) && available <= total
+        "RAM #{(total - available).humanize_bytes}/#{total.humanize_bytes}"
+      end
+    rescue File::Error
+      nil
+    end
+
+    private def self.disk
+      {% if flag?(:linux) && flag?(:bits64) %}
+        if LibC.statvfs(Config::STATUS_FILESYSTEM, out data) == 0
+          "Disk #{(data.available_blocks.to_u64 * data.fragment_size).humanize_bytes} free"
+        end
+      {% end %}
+    end
+
+    private def self.load
+      if load = File.read("/proc/loadavg")[/\A\d+(?:\.\d+)?/]?
+        "Load #{load}"
+      end
+    rescue File::Error
+      nil
+    end
+  end
+
   class Bar
     getter window
     getter height : Int32
     @shown = Config::SHOW_BAR
-
     @baseline_offset : Int32
-    @background : LibC::ULong
-    @foreground : LibC::ULong
+    @background : LibXft::Color
+    @foreground : LibXft::Color
 
     @selected = 0_u16
     @occupied = 0_u16
@@ -566,22 +606,22 @@ module DWM
     def initialize(@display : LibX11::Display*, root, bounds : Geometry)
       screen = LibX11.default_screen(@display)
       @colormap = LibX11.default_colormap(@display, screen)
-      @background = DWM.color_pixel(@display, @colormap, Config::BAR_BACKGROUND)
-      @foreground = DWM.color_pixel(@display, @colormap, Config::BAR_FOREGROUND)
+      @visual = LibX11.default_visual(@display, screen)
+      @background = allocate_color(Config::BAR_BACKGROUND)
+      @foreground = allocate_color(Config::BAR_FOREGROUND)
+      @font = LibXft.font_open_name(@display, screen, Config::BAR_FONT)
+      raise StartupError.new("Cannot load bar font #{Config::BAR_FONT.inspect}") if @font.null?
       @width = bounds.width
       @height = row_height(bounds.height)
-      attrs = LibX11::SetWindowAttributes.new(background_pixel: @background, override_redirect: 1,
+      attrs = LibX11::SetWindowAttributes.new(background_pixel: @background.pixel, override_redirect: 1,
         event_mask: LibX11::EXPOSURE_MASK | LibX11::BUTTON_PRESS_MASK | LibX11::ENTER_WINDOW_MASK)
       mask = LibX11::CW_BACK_PIXEL | LibX11::CW_OVERRIDE_REDIRECT | LibX11::CW_EVENT_MASK
       @window = LibX11.create_window(@display, root, bounds.x, bounds.y, @width.to_u32, Math.max(@height, 1).to_u32,
         0, 0, LibX11::INPUT_OUTPUT, nil, mask, pointerof(attrs))
       LibX11.store_name(@display, @window, "dwm tag bar")
-      @gc = LibX11.create_gc(@display, @window, 0, nil)
-      @font = LibX11.create_font_set(@display, Config::BAR_FONT, out missing, out _, out _)
-      LibX11.free_string_list(missing) unless missing.null?
-      raise StartupError.new("Cannot load the bar font") if @font.null?
-      metrics = LibX11.extents_of_font_set(@font).value.logical
-      @baseline_offset = -2 * metrics.y.to_i - metrics.height.to_i
+      @draw = LibXft.draw_create(@display, @window, @visual, @colormap)
+      raise StartupError.new("Cannot create the bar drawing context") if @draw.null?
+      @baseline_offset = @font.value.ascent - @font.value.descent
       LibX11.map_window(@display, @window) if @height > 0
     end
 
@@ -647,45 +687,47 @@ module DWM
     def draw
       return if @height.zero?
       width = cell_width
-      LibX11.set_foreground(@display, @gc, @background)
-      LibX11.fill_rectangle(@display, @window, @gc, 0, 0, @width.to_u32, @height.to_u32)
+      LibXft.draw_rect(@draw, pointerof(@background), 0, 0, @width.to_u32, @height.to_u32)
       Config::TAG_KEYS.size.times do |i|
         tag = 1_u16 << i
         x = i * width
         selected = (@selected & tag) != 0
-        if selected
-          LibX11.set_foreground(@display, @gc, @foreground)
-          LibX11.fill_rectangle(@display, @window, @gc, x, 0, width.to_u32, @height.to_u32)
-        end
-        LibX11.set_foreground(@display, @gc, selected ? @background : @foreground)
+        LibXft.draw_rect(@draw, pointerof(@foreground), x, 0, width.to_u32, @height.to_u32) if selected
+        ink = selected ? @background : @foreground
         if @urgent.bits_set?(tag)
-          LibX11.fill_rectangle(@display, @window, @gc, x + width // 4, 3, Math.max(1, width // 2).to_u32, 2)
+          LibXft.draw_rect(@draw, pointerof(ink), x + width // 4, 3, Math.max(1, width // 2).to_u32, 2)
         end
         label = (i + 1).to_s
         label_width = text_width(label)
-        draw_text(label, x + (width - label_width) // 2) if width >= label_width
+        draw_text(label, x + (width - label_width) // 2, ink) if width >= label_width
         if (@occupied & tag) != 0
           inset = width // 4
-          LibX11.fill_rectangle(@display, @window, @gc, x + inset, @height - 3, (width - 2 * inset).to_u32, 2)
+          LibXft.draw_rect(@draw, pointerof(ink), x + inset, @height - 3, (width - 2 * inset).to_u32, 2)
         end
       end
-      LibX11.set_foreground(@display, @gc, @foreground)
       x = Config::TAG_KEYS.size * width
       draw_field(@symbol, x, Math.min(symbol_width, @width - x))
       x = title_start
       return if x >= @width
       status_x = status_start
       draw_field(@title, x, status_x - x)
-      draw_field(@status, status_x, @width - status_x)
+      draw_field(@status, status_x, @width - status_x, right: true)
     end
 
     # Releases the graphics context and its window before the display closes.
     def close
-      LibX11.free_font_set(@display, @font)
-      LibX11.free_gc(@display, @gc)
+      LibXft.draw_destroy(@draw)
+      LibXft.font_close(@display, @font)
+      LibXft.color_free(@display, @visual, @colormap, pointerof(@background))
+      LibXft.color_free(@display, @visual, @colormap, pointerof(@foreground))
       LibX11.destroy_window(@display, @window)
-      pixels = StaticArray[@background, @foreground]
-      LibX11.free_colors(@display, @colormap, pixels.to_unsafe, pixels.size, 0)
+    end
+
+    private def allocate_color(name)
+      if LibXft.color_alloc_name(@display, @visual, @colormap, name, out color) == 0
+        raise StartupError.new("Cannot allocate bar color #{name.inspect}")
+      end
+      color
     end
 
     private def cell_width
@@ -706,20 +748,25 @@ module DWM
     end
 
     private def text_width(text)
-      LibX11.utf8_text_escapement(@font, text, text.bytesize)
+      LibXft.text_extents(@display, @font, text, text.bytesize, out extents)
+      extents.x_off.to_i
     end
 
-    private def draw_text(text, x)
-      LibX11.utf8_draw_string(@display, @window, @font, @gc, x, (@height + @baseline_offset) // 2, text, text.bytesize)
+    private def draw_text(text, x, color = @foreground)
+      LibXft.draw_string(@draw, pointerof(color), @font, x, (@height + @baseline_offset) // 2, text, text.bytesize)
     end
 
-    private def draw_field(text, x, width)
+    private def draw_field(text, x, width, *, right = false)
       space = width - 2 * Config::BAR_PADDING
       return if text.empty? || space <= 0
       if text_width(text) > space
-        overflow = (1..text.size).bsearch { |n| text_width(text[0, n]) > space }
-        text = text[0, overflow - 1] if overflow
+        overflow = (1..text.size).bsearch { |n| text_width(text[right ? -n : 0, n]) > space }
+        if overflow
+          count = overflow - 1
+          text = text[right ? text.size - count : 0, count]
+        end
       end
+      x += space - text_width(text) if right
       draw_text(text, x + Config::BAR_PADDING)
     end
 
@@ -947,7 +994,9 @@ module DWM
     end
 
     private def visible_clients
-      @clients.select(&.visible_on?(@view))
+      clients = @clients.select(&.visible_on?(@view))
+      # New clients are prepended. In columns they appear to the right.
+      @layout.columns? ? clients.reverse! : clients
     end
 
     # Selects a view, or swaps back to the previous one when called without a mask.
@@ -1023,7 +1072,8 @@ module DWM
 
     # Selects or swaps the neighboring tile on this monitor, stopping at its edge.
     def focus_direction(direction, time, *, swap = false)
-      return unless @layout.tile? && (selected = @selected) && !floating?(selected)
+      return if @layout.monocle?
+      return unless (selected = @selected) && !floating?(selected)
       candidates = tiled_clients.compact_map do |client|
         direction.rank(selected.geometry, client.geometry).try { |rank| {rank, client} }
       end
@@ -1047,6 +1097,7 @@ module DWM
 
     # Promotes the selected tiled client or the first stack client.
     def promote(time)
+      return if @layout.columns?
       clients = tiled_clients
       return if clients.size < 2
       return unless selected = @selected
@@ -1065,6 +1116,7 @@ module DWM
                when .monocle?
                  count = @clients.count { |c| c.visible_on?(@view) && !floating?(c) }
                  "[#{count}]"
+               when .columns?  then "|||"
                when .floating? then "><>"
                else                 "[]="
                end
@@ -1146,12 +1198,26 @@ module DWM
       roots = visible_clients.reject(&.parent)
       floating, tiled = roots.partition { |client| floating?(client) }
       floating.each { |client| place_floating(client) }
-      if @layout.monocle?
+      case @layout
+      when .columns?
+        tile_row(tiled)
+      when .monocle?
         tiled.each { |client| place(client, @bounds.x, @bounds.y + @bar.height, @bounds.width, @bounds.height - @bar.height, tiled: true) }
       else
         tile_clients(tiled)
       end
       restack
+    end
+
+    private def tile_row(clients)
+      area = work_area
+      x = area.x
+      clients.each_with_index do |client, index|
+        remaining = clients.size - index
+        width = (area.x + area.width - x + remaining - 1) // remaining
+        place(client, Math.min(x, area.x + area.width - 1), area.y, width, area.height, tiled: true)
+        x += width
+      end
     end
 
     private def tile_clients(clients)
@@ -1245,6 +1311,7 @@ module DWM
   class WindowManager
     @@claim_error = 0_u8
     @client_windows = [] of LibX11::Window
+    @system_status = ""
     @drag : Drag?
     @randr_event : Int32?
     @monitors : Array(Monitor)
@@ -1252,7 +1319,7 @@ module DWM
 
     # Opens the default X display and manages its default screen until *stop* receives a signal or closes.
     def self.run(stop : Channel(Nil))
-      # Xlib chooses its font-set converters from the C character locale.
+      # Xlib uses the C character locale when converting window titles.
       locale = LibC.setlocale(LibC::LC_CTYPE, "")
       if locale.null? || String.new(locale).in?("C", "POSIX")
         LibC.setlocale(LibC::LC_CTYPE, "C.UTF-8")
@@ -1337,9 +1404,16 @@ module DWM
       socket.close_on_exec = true
       spawn close_on_stop(socket)
 
+      next_status = Time.monotonic if Config::SHOW_SYSTEM_STATUS
       until socket.closed?
+        if next_status && Time.monotonic >= next_status
+          @system_status = SystemStatus.text
+          update_status
+          next_status = Time.monotonic + Config::STATUS_INTERVAL.seconds
+        end
         if LibX11.pending(@display) == 0
-          socket.wait_readable(raise_if_closed: false) { }
+          wait = next_status.try { |due| Math.max(0.seconds, due - Time.monotonic) }
+          socket.wait_readable(wait, raise_if_closed: false) { }
         else
           LibX11.next_event(@display, out event)
           dispatch(event)
@@ -1643,7 +1717,7 @@ module DWM
     end
 
     private def update_status
-      status = text_property(@root, LibX11::XA_WM_NAME) || ""
+      status = text_property(@root, LibX11::XA_WM_NAME) || @system_status
       @monitors.each { |m| m.bar.status = status }
     end
 
