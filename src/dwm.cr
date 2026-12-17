@@ -343,6 +343,22 @@ module DWM
     # Records the window's initial tags and the geometry requested by its application.
     def initialize(@monitor, @window, @normal_border, @tags, @requested_geometry)
       @geometry = @requested_geometry
+      @notified_geometry = nil.as(Tuple(Geometry, Int32)?)
+    end
+
+    # Tells the client where its interior is. ICCCM section 4.1.5 wants root coordinates adjusted for the
+    # border the client asked for, not the one we draw. The server's own ConfigureNotify gives the outer
+    # corner, so without this Wine misplaces the pointer by our border and mouselook in games drifts.
+    def notify_geometry(display, *, force = false)
+      current = {@geometry, border}
+      return if !force && @notified_geometry == current
+      @notified_geometry = current
+      offset = border - @normal_border
+      header = LibX11::AnyEvent.new(type: LibX11::CONFIGURE_NOTIFY, display: display, window: @window)
+      reply = LibX11::ConfigureEvent.new(header: header, window: @window, x: @geometry.x + offset, y: @geometry.y + offset,
+        width: @geometry.width, height: @geometry.height, border_width: @normal_border)
+      event = LibX11::Event.new(configure: reply)
+      LibX11.send_event(display, @window, 0, LibX11::STRUCTURE_NOTIFY_MASK, pointerof(event))
     end
 
     # Moves saved root coordinates with the monitor, keeping dialog offsets relative.
@@ -1251,6 +1267,8 @@ module DWM
       windows << @bar.window
       (floating + tiled + fullscreen).each { |client| append_family(windows, client) }
       LibX11.restack_windows(@display, windows, windows.size) if windows.size > 1
+      # Restacking makes the server repeat each outer corner, so the interior position has to follow it.
+      visible_clients.each &.notify_geometry(@display, force: true)
       # Ignore crossings caused by our moves and stacking changes.
       @layout_serial = LibX11.next_request(@display)
       LibX11.no_op(@display)
@@ -1301,6 +1319,7 @@ module DWM
       end
       client.geometry = Geometry.new(x, y, inner_width, inner_height)
       LibX11.move_resize_window(@display, client.window, x, y, inner_width.to_u32, inner_height.to_u32)
+      client.notify_geometry(@display)
       client.dialogs.each { |dialog| place_floating(dialog, area) }
     end
   end
@@ -1771,6 +1790,7 @@ module DWM
       client.restore_geometry = nil
       LibX11.move_resize_window(@display, client.window, geometry.x, geometry.y, geometry.width.to_u32, geometry.height.to_u32)
       client.geometry = geometry
+      client.notify_geometry(@display)
     end
 
     private def set_fullscreen(client, enabled)
@@ -2058,22 +2078,13 @@ module DWM
           client.apply_geometry_request(request)
           client.monitor.arrange if client.visible?
         end
-        notify_geometry(request.window)
+        # Clients expect an answer even when the request changes nothing.
+        client.notify_geometry(@display, force: true)
       else
         changes = LibX11::WindowChanges.new(x: request.x, y: request.y, width: request.width, height: request.height,
           border_width: request.border_width, sibling: request.above, stack_mode: request.detail)
         LibX11.configure_window(@display, request.window, request.value_mask.to_u32, pointerof(changes))
       end
-    end
-
-    # ICCCM clients expect ConfigureNotify even when a tile keeps its size.
-    private def notify_geometry(window)
-      return unless attrs = attributes(window)
-      header = LibX11::AnyEvent.new(type: LibX11::CONFIGURE_NOTIFY, display: @display, window: window)
-      reply = LibX11::ConfigureEvent.new(header: header, window: window, x: attrs.x, y: attrs.y,
-        width: attrs.width, height: attrs.height, border_width: attrs.border_width)
-      event = LibX11::Event.new(configure: reply)
-      LibX11.send_event(@display, window, 0, LibX11::STRUCTURE_NOTIFY_MASK, pointerof(event))
     end
   end
 end
